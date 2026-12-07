@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>阅读搭档</title>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="sidepanel.css">
+  <script type="module" src="sidepanel.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <button id="show-reading" type="button" class="icon" aria-label="返回对话" title="返回对话" hidden>←</button>
+    <h1 id="source">阅读搭档</h1>
+    <button id="show-shelf" type="button" class="quiet" aria-label="打开书架">书架</button>
+  </header>
+  <div id="connection" class="connection" hidden>
+    <p role="status">后台尚未连接。若重试失败，请重新加载扩展。</p>
+    <button id="retry-sync" type="button">重试</button>
+  </div>
+  <main>
+    <section id="reading" aria-label="读书对话">
+      <div id="conversation" aria-label="对话记录"></div>
+      <form id="composer">
+        <div id="command-menu" class="command-menu" role="listbox" aria-label="阅读命令" hidden></div>
+        <div id="context-editor" hidden>
+          <div id="pdf-fields" class="editor-line" hidden>
+            <label for="pages">PDF 页码</label>
+            <input id="pages" type="text" inputmode="text" autocomplete="off" placeholder="如 15–18">
+            <button id="apply-pages" type="button">确定</button>
+          </div>
+          <div id="model-editor" class="editor-line" hidden>
+            <label for="engine">模型工具</label>
+            <select id="engine">
+              <option value="codex">Codex</option>
+              <option value="claude">Claude Code</option>
+              <option value="agy">agy</option>
+            </select>
+          </div>
+          <div id="extract" hidden>
+            <label class="sr-only" for="excerpt">摘录</label>
+            <textarea id="excerpt" rows="3" maxlength="50000" placeholder="粘贴摘录，或右键收集网页选区"></textarea>
+            <div class="editor-line">
+              <span id="selection-hint"></span>
+              <button id="apply-excerpt" type="button">完成</button>
+            </div>
+          </div>
+          <div id="theme-editor" class="editor-line" hidden>
+            <label for="theme">外观</label>
+            <select id="theme">
+              <option value="system">跟随系统</option>
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
+            </select>
+          </div>
+          <div id="tools" hidden>
+            <div class="actions">
+              <button id="adopt" type="button" hidden>用阅读器打开 PDF</button>
+              <button id="launch" type="button" disabled>在终端打开</button>
+              <button id="handoff" type="button" disabled>复制指令</button>
+              <button id="notion-command" type="button" disabled>复制 ntn 命令</button>
+            </div>
+            <div id="output" hidden>
+              <label class="sr-only" for="prompt">AI 指令</label>
+              <textarea id="prompt" rows="3" readonly></textarea>
+            </div>
+          </div>
+        </div>
+        <div class="composer-box">
+          <label class="sr-only" for="question">阅读问题</label>
+          <textarea id="question" rows="2" maxlength="2000" placeholder="问这本书，或输入 /"></textarea>
+          <div class="composer-bar">
+            <button id="open-commands" type="button" class="icon quiet" aria-label="打开命令" title="命令" aria-expanded="false">+</button>
+            <button id="scope-chip" type="button" class="quiet" aria-label="调整阅读范围" hidden></button>
+            <button id="model-chip" type="button" class="quiet" aria-label="选择模型工具"></button>
+            <button id="ask" class="send icon" aria-label="发送" title="发送" disabled>↑</button>
+            <button id="stop" type="button" class="send icon" aria-label="停止" title="停止" hidden>■</button>
+          </div>
+        </div>
+      </form>
+    </section>
+    <section id="shelf" hidden aria-label="书架">
+      <div class="shelf-bar">
+        <label class="sr-only" for="shelf-search">搜索书架</label>
+        <input id="shelf-search" type="search" placeholder="搜索书架">
+        <button id="pin-current" type="button" hidden>加入当前书</button>
+      </div>
+      <p id="shelf-empty" class="muted"></p>
+      <ul id="shelf-items"></ul>
+      <details id="manual">
+        <summary>关联 Notion</summary>
+        <label for="source-tab">阅读页</label>
+        <select id="source-tab"></select>
+        <label for="notion-tab">Notion 笔记</label>
+        <select id="notion-tab"></select>
+        <button id="save" type="button" disabled>保存搭配</button>
+      </details>
+    </section>
+  </main>
+  <footer id="status" role="status" aria-live="polite"></footer>
+</body>
+</html>

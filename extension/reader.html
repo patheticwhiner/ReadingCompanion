@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>阅读搭档 · PDF</title>
+  <link rel="stylesheet" href="vendor/pdfjs/web/pdf_viewer.css">
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="reader.css">
+  <script type="module" src="reader.js"></script>
+</head>
+<body>
+  <header class="reader-toolbar">
+    <div class="reader-summary">
+      <h1 id="file-title">打开 PDF</h1>
+      <span id="progress" role="status">正在定位阅读进度…</span>
+    </div>
+    <div class="reader-controls">
+      <div class="page-controls">
+        <button id="prev" aria-label="上一页" disabled>‹</button>
+        <label class="page-label" for="page">页</label>
+        <input id="page" type="number" min="1" value="1" disabled aria-label="PDF 页码">
+        <span id="page-total"></span>
+        <button id="next" aria-label="下一页" disabled>›</button>
+      </div>
+      <label class="viewport-label" for="scale">缩放</label>
+      <select id="scale" aria-label="缩放" disabled>
+        <option value="page-width">适合宽度</option>
+        <option value="page-fit">适合整页</option>
+        <option value="1">100%</option>
+        <option value="1.25">125%</option>
+        <option value="1.5">150%</option>
+      </select>
+      <button id="ask-page" class="primary" disabled>问这一页</button>
+      <button id="original" title="用浏览器原生查看器打开这一页">原始 PDF</button>
+    </div>
+    <p id="status" role="status" hidden></p>
+  </header>
+  <main class="document-surface">
+    <div id="viewer-container" tabindex="0" aria-label="PDF 正文">
+      <div id="viewer" class="pdfViewer"></div>
+    </div>
+  </main>
+</body>
+</html>
