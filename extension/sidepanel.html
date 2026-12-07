@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>阅读搭档</title>
   <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="vendor/markdown/katex.min.css">
   <link rel="stylesheet" href="sidepanel.css">
   <script type="module" src="sidepanel.js"></script>
 </head>
@@ -24,10 +25,19 @@
       <form id="composer">
         <div id="command-menu" class="command-menu" role="listbox" aria-label="阅读命令" hidden></div>
         <div id="context-editor" hidden>
-          <div id="pdf-fields" class="editor-line" hidden>
-            <label for="pages">PDF 页码</label>
-            <input id="pages" type="text" inputmode="text" autocomplete="off" placeholder="如 15–18">
-            <button id="apply-pages" type="button">确定</button>
+          <div id="pdf-fields" hidden>
+            <div class="editor-line">
+              <label for="pdf-scope">阅读范围</label>
+              <select id="pdf-scope">
+                <option value="book">全书找出处</option>
+                <option value="pages">指定页码</option>
+              </select>
+              <button id="apply-pages" type="button">确定</button>
+            </div>
+            <div id="page-range" class="editor-line" hidden>
+              <label for="pages">PDF 页码</label>
+              <input id="pages" type="text" inputmode="text" autocomplete="off" placeholder="如 15–18">
+            </div>
           </div>
           <div id="model-editor" class="editor-line" hidden>
             <label for="engine">模型工具</label>

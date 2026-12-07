@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "阅读搭档",
   "description": "自动记住 PDF、微信读书和 Notion 的分屏搭配，续读 PDF 并直接调用本地 AI。",
-  "version": "0.5.0",
+  "version": "0.7.1",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1IzdIl7Jd7QyYs4lryMshmVNW98YmluwNKfaPUovIwbb+XaaGJNZyMQP9+nkDkqOqjOafRjarznpUJek+OoCEFlY8unQ7HAr9Ipy8fAFVbyeolXd91kIMhXcuOcNoZ3vPO8nHfmLMn68JCo4mzP/mdqIZUPVu+cNibiYSwCC5Rzjolsyhk0sMiAWkDWSE2ZkbcwbKBX/QveqokFthZl9BP6l5lX8n8/j1aIS6MQy9uuLT500a74zT/5kHPW3A+Q1ouWPsakVpzbZPMMf6eiQlRRua58WvOQln0VLA5FSngiu0kaM9xmXF+cSpWlVkZg+MIDFGwX2qj27A8FOtu5HKwIDAQAB",
   "permissions": [
     "tabs",
@@ -17,12 +17,21 @@
     "type": "module"
   },
   "action": {
-    "default_title": "打开阅读搭档侧边栏"
+    "default_title": "阅读搭档",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
   },
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
-  "side_panel": {
-    "default_path": "sidepanel.html"
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
   }
 }

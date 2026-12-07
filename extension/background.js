@@ -4,7 +4,11 @@ import {
 } from "./shared.js";
 
 const menuId = "capture-reading-selection";
+const shelfMenuId = "open-reading-shelf";
+const shelfUrl = chrome.runtime.getURL("sidepanel.html?shelf=1");
 const defaults = { pairs: [], pdfPositions: {}, ignoredPairs: [] };
+const tabPanels = new Map();
+const windowUpdates = new Map();
 let pending = Promise.resolve();
 
 function changeState(task) {
@@ -52,7 +56,8 @@ function splitTabs(tab, tabs) {
 }
 
 function recognizable(tab) {
-  return pdfUrl(tab.url) || isWeRead(tab.url);
+  const url = sourceUrl(tab.url);
+  return isWeRead(tab.url) || (url && /\.pdf$/i.test(url.pathname));
 }
 
 async function syncWindow(windowId) {
@@ -89,6 +94,7 @@ function findReaderPair(state, file, note) {
 async function readerState(tab) {
   const { file, note } = await currentReader(tab);
   const state = await syncWindow(tab.windowId);
+  await setTabPanel(tab.id, "reading");
   const pair = findReaderPair(state, file, note);
   return {
     page: pageFromUrl(tab.url) ?? pair?.pdfPage ?? state.pdfPositions[file.pathname] ?? 1,
@@ -108,17 +114,80 @@ async function recordPage(tab, page) {
   return { page };
 }
 
+async function setTabPanel(tabId, mode, url) {
+  const previous = tabPanels.get(tabId);
+  const changedShelfPage = mode === "shelf" && previous?.mode === "shelf" && previous.url !== url;
+  if (previous?.mode === mode && !changedShelfPage) return;
+  if (changedShelfPage) await chrome.sidePanel.setOptions({ tabId, enabled: false });
+  const path = mode === "shelf" ? `sidepanel.html?shelf=panel&tab=${tabId}` : "sidepanel.html";
+  await chrome.sidePanel.setOptions(mode === "closed"
+    ? { tabId, enabled: false }
+    : { tabId, path, enabled: true });
+  tabPanels.set(tabId, { mode, url });
+}
+
+async function updatePanels(windowId, pairs) {
+  const [windowTabs, { captured }] = await Promise.all([
+    chrome.tabs.query({ windowId }),
+    chrome.storage.session.get("captured")
+  ]);
+  const tabs = windowTabs.map(readingTab);
+  const reading = new Set(tabs.filter((tab) =>
+    recognizable(tab) || (!notionPageId(tab.url) && (
+      pairs.some((pair) => sameSource(pair.url, tab.url)) || sameSource(captured?.url, tab.url)
+    ))
+  ).map((tab) => tab.id));
+  const updates = tabs.map((tab) => {
+    const pairedNote = notionPageId(tab.url) && splitTabs(tab, tabs).some((item) => reading.has(item.id));
+    const mode = reading.has(tab.id) || pairedNote ? "reading" : tab.active ? "shelf" : "closed";
+    return setTabPanel(tab.id, mode, tab.url);
+  });
+  await Promise.allSettled(updates);
+}
+
 function observeWindow(windowId) {
-  syncWindow(windowId).catch((error) => console.warn("Reading split:", error.message));
+  const previous = windowUpdates.get(windowId) ?? Promise.resolve();
+  const work = previous.then(async () => {
+    const { pairs } = await syncWindow(windowId);
+    await updatePanels(windowId, pairs);
+  }).catch((error) => console.warn("Reading panel:", error.message));
+  windowUpdates.set(windowId, work);
+  work.then(() => {
+    if (windowUpdates.get(windowId) === work) windowUpdates.delete(windowId);
+  });
+}
+
+async function observeWindows() {
+  const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+  for (const window of windows) observeWindow(window.id);
 }
 
 chrome.tabs.onUpdated.addListener((_id, change, tab) => {
-  if (change.splitViewId !== undefined || ((tab.splitViewId >= 0 || isWeRead(tab.url)) && (change.url || change.title))) {
+  if (change.splitViewId !== undefined || change.url || (change.title && (tab.splitViewId >= 0 || isWeRead(tab.url)))) {
     observeWindow(tab.windowId);
   }
 });
 
 chrome.tabs.onActivated.addListener(({ windowId }) => observeWindow(windowId));
+chrome.tabs.onCreated.addListener(({ windowId }) => observeWindow(windowId));
+chrome.tabs.onRemoved.addListener((tabId, { windowId, isWindowClosing }) => {
+  tabPanels.delete(tabId);
+  if (!isWindowClosing) observeWindow(windowId);
+});
+chrome.tabs.onAttached.addListener((_id, { newWindowId }) => observeWindow(newWindowId));
+chrome.tabs.onDetached.addListener((_id, { oldWindowId }) => observeWindow(oldWindowId));
+chrome.runtime.onStartup.addListener(observeWindows);
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.pairs) {
+    const { oldValue = [], newValue = [] } = changes.pairs;
+    const keys = (pairs) => pairs.map((pair) => pairKey(pair.url, pair.noteUrl)).sort().join("\n");
+    if (keys(oldValue) !== keys(newValue)) observeWindows();
+  }
+  if (area === "session" && changes.captured) {
+    const { oldValue, newValue } = changes.captured;
+    if (!sameSource(oldValue?.url, newValue?.url)) observeWindows();
+  }
+});
 
 chrome.runtime.onInstalled.addListener(async () => {
   await chrome.contextMenus.removeAll();
@@ -127,11 +196,19 @@ chrome.runtime.onInstalled.addListener(async () => {
     title: "阅读搭档：收集选中文字",
     contexts: ["selection"]
   });
-  const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
-  for (const window of windows) observeWindow(window.id);
+  chrome.contextMenus.create({ id: shelfMenuId, title: "打开书架", contexts: ["action"] });
+  await observeWindows();
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId === shelfMenuId) {
+    const windowId = tab?.windowId;
+    if (windowId === undefined) return;
+    const open = (await chrome.tabs.query({ windowId })).find((item) => item.url === shelfUrl);
+    if (open) await chrome.tabs.update(open.id, { active: true });
+    else await chrome.tabs.create({ windowId, url: shelfUrl });
+    return;
+  }
   if (info.menuItemId !== menuId || !info.selectionText?.trim()) return;
   const reading = readingTab(tab);
   const url = sourceUrl(reading?.url ?? info.pageUrl);
@@ -216,6 +293,9 @@ chrome.runtime.onMessage.addListener((request, sender, reply) => {
   return true;
 });
 
-chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch((error) => {
+Promise.all([
+  chrome.sidePanel.setOptions({ enabled: false }),
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
+]).catch((error) => {
   console.warn("Reading side panel:", error.message);
 });

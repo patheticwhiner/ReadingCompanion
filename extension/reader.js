@@ -22,7 +22,7 @@ const viewer = new PDFViewer({
 });
 links.setViewer(viewer);
 let ready = false;
-let windowId;
+let readerTab;
 
 function showStatus(text, error = false) {
   $("status").textContent = text;
@@ -94,7 +94,8 @@ function goTo(page) {
 
 $("ask-page").onclick = async () => {
   try {
-    await chrome.sidePanel.open({ windowId });
+    await chrome.sidePanel.open({ tabId: readerTab.id });
+    const { windowId } = await chrome.tabs.get(readerTab.id);
     await chrome.storage.session.set({
       [`reading-seed:${windowId}`]: { url: file.href, page: viewer.currentPageNumber }
     });
@@ -133,10 +134,10 @@ async function start() {
   if (!file) throw new Error("请选择一份本地 PDF。");
   document.title = $("file-title").textContent = fileTitle(file.href);
   $("file-title").title = file.href;
-  const [state, info, browserWindow] = await Promise.all([
-    extensionRequest("reader_state"), native({ action: "pdf_info", url: file.href }), chrome.windows.getCurrent()
+  const [state, info, tab] = await Promise.all([
+    extensionRequest("reader_state"), native({ action: "pdf_info", url: file.href }), chrome.tabs.getCurrent()
   ]);
-  windowId = browserWindow.id;
+  readerTab = tab;
   if (state.noteTitle) $("progress").title = `笔记 · ${state.noteTitle}`;
 
   loadingTask = pdfjs.getDocument({

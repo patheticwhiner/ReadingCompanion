@@ -2,8 +2,13 @@ import {
   extensionRequest, hostName, isWeRead, native, notionPageId, openReaderUrl, pageFromUrl,
   pdfUrl, readingTab, sameSource, saveHandoff, sourceKey, sourceUrl
 } from "./shared.js";
+import { renderAnswer } from "./answer.js";
 
 const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+const standaloneShelf = params.get("shelf") === "1";
+const shelfPanel = params.get("shelf") === "panel";
+const shelfOnly = standaloneShelf || shelfPanel;
 let tabs = [];
 let pairs = [];
 let captured;
@@ -21,7 +26,7 @@ let contextEditor;
 let commandIndex = 0;
 
 const modes = {
-  page: ["pdf-fields", "pages"],
+  page: ["pdf-fields", "pdf-scope"],
   model: ["model-editor", "engine"],
   quote: ["extract", "excerpt"],
   theme: ["theme-editor", "theme"],
@@ -33,10 +38,27 @@ function showView(shelf) {
   showContext();
   $("reading").hidden = shelf;
   $("shelf").hidden = !shelf;
-  $("show-reading").hidden = !shelf;
+  $("show-reading").hidden = !shelf || shelfPanel;
   $("show-shelf").hidden = shelf;
   updateHeader();
   if (shelf) $("shelf-search").focus();
+}
+
+async function leaveShelf() {
+  if (standaloneShelf) {
+    const tab = await chrome.tabs.getCurrent();
+    if (tab) await chrome.tabs.remove(tab.id);
+    return;
+  }
+  if (shelfPanel) {
+    const tabId = Number(params.get("tab"));
+    if (Number.isSafeInteger(tabId) && tabId > 0) {
+      await chrome.sidePanel.close({ tabId }).catch(() => {});
+    }
+    return;
+  }
+  showView(false);
+  $("question").focus();
 }
 
 function updateHeader() {
@@ -83,7 +105,7 @@ function renderPairs() {
     info.className = "muted";
     info.textContent = [pair.pdfPage ? `第 ${pair.pdfPage} 页` : null, pair.noteTitle].filter(Boolean).join(" · ");
     open.append(title, info);
-    open.onclick = () => restorePair(pair).then(() => showView(false)).catch((error) => status(error.message, true));
+    open.onclick = () => restorePair(pair).then(leaveShelf).catch((error) => status(error.message, true));
     options.className = "book-options";
     summary.textContent = "⋯";
     summary.setAttribute("aria-label", `${title.textContent}的操作`);
@@ -128,6 +150,7 @@ function refreshInputs() {
 
   if (source?.id !== previousSource?.id || (source && !sameSource(source.url, previousSource?.url))) {
     pageEdited = false;
+    if (!sameSource(source?.url, previousSource?.url)) $("pdf-scope").value = "book";
     refreshExcerpt();
     $("output").hidden = true;
   }
@@ -200,7 +223,13 @@ async function start() {
   await refreshTabs();
   const seedKey = `reading-seed:${windowId}`;
   const seed = (await chrome.storage.session.get(seedKey))[seedKey];
-  if (seed) await applySeed(seed);
+  if (shelfOnly) {
+    document.body.classList.toggle("standalone", standaloneShelf);
+    document.title = "阅读搭档书架";
+    showView(true);
+  } else if (seed) {
+    await applySeed(seed);
+  }
   if (!source && !pairs.length) $("manual").open = true;
   if (captured) await chrome.action.setBadgeText({ text: "" });
   await syncPanel();
@@ -310,9 +339,11 @@ function refreshComposer() {
   $("ask").hidden = !!activeRequest;
   $("stop").hidden = !activeRequest;
   const file = pdfUrl(source?.url);
+  const explicitPages = $("pdf-scope").value === "pages";
+  $("page-range").hidden = !explicitPages;
   $("scope-chip").hidden = !source;
   $("scope-chip").textContent = file
-    ? ($("pages").value.trim() ? `第 ${$("pages").value.trim()} 页` : "当前页")
+    ? (explicitPages ? ($("pages").value.trim() ? `第 ${$("pages").value.trim()} 页` : "当前页") : "全书找出处")
     : ($("excerpt").value ? "已附摘录" : "附摘录");
   $("model-chip").textContent = $("engine").selectedOptions[0]?.textContent ?? "模型";
 }
@@ -334,19 +365,38 @@ function actionButton(label, handler) {
   return button;
 }
 
+function matchList(turn) {
+  const details = document.createElement("details");
+  const title = document.createElement("summary");
+  const list = document.createElement("ul");
+  details.className = "matches";
+  details.open = !turn.answer;
+  title.textContent = `原文线索 · ${turn.matches.length} 页`;
+  for (const match of turn.matches) {
+    const row = document.createElement("li");
+    const excerpt = document.createElement("p");
+    excerpt.textContent = match.preview;
+    row.append(actionButton(`第 ${match.page} 页 ↗`, () => openCitation(match.page, turn.url)), excerpt);
+    list.append(row);
+  }
+  details.append(title, list);
+  return details;
+}
+
 function renderConversation() {
   const container = $("conversation");
   const items = document.createDocumentFragment();
-  const pending = activeRequest?.key === chatKey ? activeRequest.turn : null;
+  const pending = activeRequest && activeRequest.key === chatKey ? activeRequest.turn : null;
   for (const turn of pending ? [...turns, pending] : turns) {
     const article = document.createElement("article");
     article.className = "turn";
     const question = document.createElement("p");
     question.className = "question";
     question.textContent = turn.question;
-    const answer = document.createElement("p");
+    const answer = document.createElement("div");
     answer.className = "answer";
-    answer.textContent = turn.answer || turn.progress;
+    if (turn.answer) renderAnswer(answer, turn.answer);
+    else answer.textContent = turn.progress || "";
     article.append(question, answer);
     if (turn.answer) {
       const actions = document.createElement("div");
@@ -357,11 +407,12 @@ function renderConversation() {
         status("已复制为 Markdown 笔记。");
       }));
       const cited = new Set([...turn.answer.matchAll(/\[PDF 第\s*(\d+)\s*页\]/g)].map((item) => Number(item[1])));
-      for (const page of turn.pages.filter((page) => cited.has(page))) {
+      for (const page of (turn.pages ?? []).filter((page) => cited.has(page))) {
         actions.append(actionButton(`第 ${page} 页 ↗`, () => openCitation(page, turn.url)));
       }
       article.append(actions);
     }
+    if (turn.matches?.length) article.append(matchList(turn));
     items.append(article);
   }
   if (!source) {
@@ -402,7 +453,8 @@ function runReadingRequest(request, task) {
     };
     port.onMessage.addListener((message) => {
       if (message.phase) {
-        task.turn.progress = `正在等待 ${request.engine} 回答…`;
+        task.turn.progress = message.phase === "searching" ? "正在查找全书相关页…" : `正在等待 ${request.engine} 回答…`;
+        if (message.matches) task.turn.matches = message.matches;
         renderConversation();
         return;
       }
@@ -423,12 +475,13 @@ async function askReading() {
   const excerpt = $("excerpt").value.trim();
   const file = pdfUrl(reading.url);
   const current = pageFromUrl(reading.readerLocation || reading.url) ?? localPair(reading, note)?.pdfPage ?? 1;
-  const pages = file ? parsePages() ?? { first: current, last: current } : null;
+  const scope = file ? $("pdf-scope").value : "excerpt";
+  const pages = scope === "pages" ? parsePages() ?? { first: current, last: current } : null;
   if (!file && !excerpt) {
     showContext("quote");
     throw new Error("请先附上要读的原文。");
   }
-  const task = { key, turn: { question, progress: "正在准备选定的正文…" } };
+  const task = { key, turn: { question, url: reading.url, progress: "正在准备正文…" } };
   activeRequest = task;
   renderConversation();
   $("conversation").lastElementChild?.scrollIntoView({ block: "nearest" });
@@ -437,9 +490,13 @@ async function askReading() {
     const saved = await chrome.storage.local.get({ [key]: [] });
     const result = await runReadingRequest({
       action: "ask_reading", engine: $("engine").value, url: reading.url,
-      title: reading.title || reading.url, excerpt, question, pages, history: saved[key].slice(-4)
+      title: reading.title || reading.url, excerpt, question, scope, pages, anchorPage: file ? current : null,
+      history: saved[key].slice(-4)
     }, task);
-    const turn = { question, answer: result.answer, pages: result.pages, url: reading.url, title: reading.title };
+    const turn = {
+      question, answer: result.answer, pages: result.pages, url: reading.url,
+      title: reading.title, matches: result.matches
+    };
     await navigator.locks.request(key, async () => {
       const latest = await chrome.storage.local.get({ [key]: [] });
       const next = [...latest[key], turn].slice(-20);
@@ -450,6 +507,11 @@ async function askReading() {
       }
     });
     status(result.notice || "");
+  } catch (error) {
+    if (chatKey === key && task.turn.matches?.length && error.message !== "已停止本次问答。") {
+      turns = [...turns, { ...task.turn, progress: "" }];
+    }
+    throw error;
   } finally {
     activeRequest = undefined;
     renderConversation();
@@ -558,14 +620,14 @@ function finishContext() {
 
 function confirmPages() {
   try {
-    parsePages();
+    if ($("pdf-scope").value === "pages") parsePages();
     finishContext();
   } catch (error) {
     status(error.message, true);
   }
 }
 
-$("show-reading").onclick = () => { showView(false); $("question").focus(); };
+$("show-reading").onclick = () => leaveShelf().catch((error) => status(error.message, true));
 $("show-shelf").onclick = () => showView(true);
 $("shelf-search").addEventListener("input", renderPairs);
 $("shelf-search").addEventListener("keydown", (event) => {
@@ -592,6 +654,7 @@ $("open-commands").onclick = () => {
 $("model-chip").onclick = () => toggleContext("model");
 $("scope-chip").onclick = () => toggleContext(pdfUrl(source?.url) ? "page" : "quote");
 $("apply-pages").onclick = confirmPages;
+$("pdf-scope").addEventListener("change", refreshComposer);
 $("apply-excerpt").onclick = finishContext;
 $("pages").addEventListener("keydown", (event) => {
   if (event.key !== "Enter" || event.isComposing) return;
@@ -627,8 +690,7 @@ document.addEventListener("keydown", (event) => {
       closeCommands();
       finishContext();
     } else if (!$("shelf").hidden) {
-      showView(false);
-      $("question").focus();
+      leaveShelf().catch((error) => status(error.message, true));
     }
   }
 });
@@ -714,7 +776,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     refreshComposer();
   }
   if (area === "local" && changes.theme) applyTheme(changes.theme.newValue);
-  if (area === "session" && changes[`reading-seed:${windowId}`]?.newValue) {
+  if (!shelfOnly && area === "session" && changes[`reading-seed:${windowId}`]?.newValue) {
     applySeed(changes[`reading-seed:${windowId}`].newValue);
   }
   if (area === "session" && changes.captured) {

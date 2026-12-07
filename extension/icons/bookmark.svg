@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="阅读搭档">
+  <rect width="64" height="64" rx="15" fill="#22252c"/>
+  <path fill="#f5f5fa" d="M10 19c6-2 14-1 20 4v25c-6-4-13-5-20-3zm24 4c6-5 14-6 20-4v26c-7-2-14-1-20 3z"/>
+  <path fill="#9bbdff" d="M42 14h8v19l-4-3-4 3z"/>
+</svg>
