@@ -76,6 +76,11 @@ export function isWeRead(value) {
   return url?.origin === "https://weread.qq.com" && url.pathname.startsWith("/web/reader/");
 }
 
+export function isReadingMaterial(value) {
+  const url = sourceUrl(value);
+  return isWeRead(value) || Boolean(url && /\.pdf$/i.test(url.pathname));
+}
+
 export function sourceKey(value) {
   const url = sourceUrl(value);
   if (!url) return null;

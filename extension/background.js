@@ -1,5 +1,5 @@
 import {
-  fileTitle, isWeRead, notionPageId, pageFromUrl, pairKey, pdfUrl, readerUrl,
+  fileTitle, isReadingMaterial, isWeRead, notionPageId, pageFromUrl, pairKey, pdfUrl, readerUrl,
   readingTab, sameSource, sourceUrl, validPage
 } from "./shared.js";
 
@@ -7,8 +7,8 @@ const menuId = "capture-reading-selection";
 const shelfMenuId = "open-reading-shelf";
 const shelfUrl = chrome.runtime.getURL("sidepanel.html?shelf=1");
 const defaults = { pairs: [], pdfPositions: {}, ignoredPairs: [] };
-const tabPanels = new Map();
 const windowUpdates = new Map();
+const readingPanels = new Map();
 let pending = Promise.resolve();
 
 function changeState(task) {
@@ -55,17 +55,12 @@ function splitTabs(tab, tabs) {
   return tab?.splitViewId >= 0 ? tabs.filter((item) => item.splitViewId === tab.splitViewId) : [];
 }
 
-function recognizable(tab) {
-  const url = sourceUrl(tab.url);
-  return isWeRead(tab.url) || (url && /\.pdf$/i.test(url.pathname));
-}
-
 async function syncWindow(windowId) {
   const tabs = (await chrome.tabs.query({ windowId })).map(readingTab);
   return changeState((state) => {
     const previous = JSON.stringify(state.pairs);
     for (const note of tabs.filter((tab) => notionPageId(tab.url))) {
-      const reading = splitTabs(note, tabs).find((tab) => recognizable(tab));
+      const reading = splitTabs(note, tabs).find((tab) => isReadingMaterial(tab.url));
       if (reading) applyPair(state, reading, note);
     }
     for (const book of state.pairs.filter((pair) => !pair.noteUrl && isWeRead(pair.url))) {
@@ -94,12 +89,13 @@ function findReaderPair(state, file, note) {
 async function readerState(tab) {
   const { file, note } = await currentReader(tab);
   const state = await syncWindow(tab.windowId);
-  await setTabPanel(tab.id, "reading");
+  await updateReadingPanels(tab.windowId, state.pairs);
   const pair = findReaderPair(state, file, note);
   return {
     page: pageFromUrl(tab.url) ?? pair?.pdfPage ?? state.pdfPositions[file.pathname] ?? 1,
     noteUrl: note?.url ?? pair?.noteUrl ?? "",
-    noteTitle: note?.title ?? pair?.noteTitle ?? ""
+    noteTitle: note?.title ?? pair?.noteTitle ?? "",
+    noteTabId: note?.id
   };
 }
 
@@ -114,43 +110,36 @@ async function recordPage(tab, page) {
   return { page };
 }
 
-async function setTabPanel(tabId, mode, url) {
-  const previous = tabPanels.get(tabId);
-  const changedShelfPage = mode === "shelf" && previous?.mode === "shelf" && previous.url !== url;
-  if (previous?.mode === mode && !changedShelfPage) return;
-  if (changedShelfPage) await chrome.sidePanel.setOptions({ tabId, enabled: false });
-  const path = mode === "shelf" ? `sidepanel.html?shelf=panel&tab=${tabId}` : "sidepanel.html";
-  await chrome.sidePanel.setOptions(mode === "closed"
-    ? { tabId, enabled: false }
-    : { tabId, path, enabled: true });
-  tabPanels.set(tabId, { mode, url });
-}
-
-async function updatePanels(windowId, pairs) {
+async function updateReadingPanels(windowId, pairs) {
   const [windowTabs, { captured }] = await Promise.all([
-    chrome.tabs.query({ windowId }),
-    chrome.storage.session.get("captured")
+    chrome.tabs.query({ windowId }), chrome.storage.session.get("captured")
   ]);
   const tabs = windowTabs.map(readingTab);
-  const reading = new Set(tabs.filter((tab) =>
-    recognizable(tab) || (!notionPageId(tab.url) && (
-      pairs.some((pair) => sameSource(pair.url, tab.url)) || sameSource(captured?.url, tab.url)
-    ))
-  ).map((tab) => tab.id));
-  const updates = tabs.map((tab) => {
-    const pairedNote = notionPageId(tab.url) && splitTabs(tab, tabs).some((item) => reading.has(item.id));
-    const mode = reading.has(tab.id) || pairedNote ? "reading" : tab.active ? "shelf" : "closed";
-    return setTabPanel(tab.id, mode, tab.url);
-  });
-  await Promise.allSettled(updates);
+  const sources = new Set(tabs.filter((tab) => !notionPageId(tab.url) && (
+    isReadingMaterial(tab.url) || pairs.some((pair) => sameSource(pair.url, tab.url))
+    || sameSource(captured?.url, tab.url)
+  )).map((tab) => tab.id));
+  await Promise.allSettled(tabs.map(async (tab) => {
+    const split = splitTabs(tab, tabs);
+    const companion = split.find((other) => other.id !== tab.id && (
+      sources.has(tab.id) ? notionPageId(other.url) : notionPageId(tab.url) && sources.has(other.id)
+    ));
+    const enabled = sources.has(tab.id) || !!companion;
+    if (!readingPanels.has(tab.id) || enabled !== (readingPanels.get(tab.id) !== false)) {
+      await chrome.sidePanel.setOptions({ tabId: tab.id, path: `sidepanel.html?tab=${tab.id}`, enabled });
+    }
+    if (enabled) readingPanels.set(tab.id, companion?.id ?? null);
+    else readingPanels.set(tab.id, false);
+  }));
 }
 
 function observeWindow(windowId) {
   const previous = windowUpdates.get(windowId) ?? Promise.resolve();
   const work = previous.then(async () => {
     const { pairs } = await syncWindow(windowId);
-    await updatePanels(windowId, pairs);
-  }).catch((error) => console.warn("Reading panel:", error.message));
+    await updateReadingPanels(windowId, pairs);
+  })
+    .catch((error) => console.warn("Reading panel:", error.message));
   windowUpdates.set(windowId, work);
   work.then(() => {
     if (windowUpdates.get(windowId) === work) windowUpdates.delete(windowId);
@@ -171,7 +160,7 @@ chrome.tabs.onUpdated.addListener((_id, change, tab) => {
 chrome.tabs.onActivated.addListener(({ windowId }) => observeWindow(windowId));
 chrome.tabs.onCreated.addListener(({ windowId }) => observeWindow(windowId));
 chrome.tabs.onRemoved.addListener((tabId, { windowId, isWindowClosing }) => {
-  tabPanels.delete(tabId);
+  readingPanels.delete(tabId);
   if (!isWindowClosing) observeWindow(windowId);
 });
 chrome.tabs.onAttached.addListener((_id, { newWindowId }) => observeWindow(newWindowId));
@@ -183,10 +172,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     const keys = (pairs) => pairs.map((pair) => pairKey(pair.url, pair.noteUrl)).sort().join("\n");
     if (keys(oldValue) !== keys(newValue)) observeWindows();
   }
-  if (area === "session" && changes.captured) {
-    const { oldValue, newValue } = changes.captured;
-    if (!sameSource(oldValue?.url, newValue?.url)) observeWindows();
-  }
+  if (area === "session" && changes.captured) observeWindows();
 });
 
 chrome.runtime.onInstalled.addListener(async () => {
@@ -200,13 +186,25 @@ chrome.runtime.onInstalled.addListener(async () => {
   await observeWindows();
 });
 
+async function openShelf(windowId) {
+  const open = (await chrome.tabs.query({ windowId })).find((tab) => tab.url === shelfUrl);
+  if (open) await chrome.tabs.update(open.id, { active: true });
+  else await chrome.tabs.create({ windowId, url: shelfUrl });
+}
+
+chrome.action.onClicked.addListener((tab) => {
+  const companion = readingPanels.get(tab.id);
+  if (Number.isInteger(companion)) chrome.sidePanel.open({ tabId: companion }).catch(() => {});
+  const open = companion === false ? openShelf(tab.windowId)
+    : chrome.sidePanel.open({ tabId: tab.id }).catch(() => openShelf(tab.windowId));
+  open.catch((error) => console.warn("Reading panel:", error.message));
+});
+
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === shelfMenuId) {
     const windowId = tab?.windowId;
     if (windowId === undefined) return;
-    const open = (await chrome.tabs.query({ windowId })).find((item) => item.url === shelfUrl);
-    if (open) await chrome.tabs.update(open.id, { active: true });
-    else await chrome.tabs.create({ windowId, url: shelfUrl });
+    await openShelf(windowId);
     return;
   }
   if (info.menuItemId !== menuId || !info.selectionText?.trim()) return;
@@ -295,7 +293,7 @@ chrome.runtime.onMessage.addListener((request, sender, reply) => {
 
 Promise.all([
   chrome.sidePanel.setOptions({ enabled: false }),
-  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true })
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false })
 ]).catch((error) => {
   console.warn("Reading side panel:", error.message);
 });

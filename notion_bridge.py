@@ -1,6 +1,5 @@
 """The reading panel's fixed Notion operations through the installed ntn CLI."""
 
-import fcntl
 import hashlib
 import json
 import os
@@ -9,6 +8,11 @@ import re
 import shutil
 import subprocess
 from uuid import UUID
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 API_VERSION = "2026-12-01"
 UNCERTAIN = "尚未核实写入结果。请先核对目标页，可以用「重新核对」检查这次操作。"
@@ -131,7 +135,13 @@ def append_draft(request, page, state):
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     descriptor = os.open(directory / (operation + ".json"), os.O_CREAT | os.O_RDWR, 0o600)
     with os.fdopen(descriptor, "r+", encoding="utf-8") as journal:
-        fcntl.flock(journal.fileno(), fcntl.LOCK_EX)
+        if os.name == "nt":
+            try:
+                msvcrt.locking(journal.fileno(), msvcrt.LK_LOCK, 1)
+            except OSError as error:
+                raise ValueError("暂时无法锁定 Notion 操作记录，请稍后重新核对。") from error
+        else:
+            fcntl.flock(journal.fileno(), fcntl.LOCK_EX)
         previous = journal.read()
         if previous:
             record = json.loads(previous)

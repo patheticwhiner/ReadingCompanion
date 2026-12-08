@@ -1,6 +1,6 @@
 import * as pdfjs from "./vendor/pdfjs/build/pdf.min.mjs";
 import {
-  extensionRequest, fileTitle, native, openReaderUrl, pageFromUrl, pdfUrl, validPage
+  extensionRequest, fileTitle, native, notionPageId, openReaderUrl, pageFromUrl, pdfUrl, validPage
 } from "./shared.js";
 
 const { EventBus, PDFViewer, PDFLinkService } = await import("./vendor/pdfjs/web/pdf_viewer.mjs");
@@ -23,6 +23,7 @@ const viewer = new PDFViewer({
 links.setViewer(viewer);
 let ready = false;
 let readerTab;
+let noteTabId;
 
 function showStatus(text, error = false) {
   $("status").textContent = text;
@@ -92,13 +93,68 @@ function goTo(page) {
   else updatePageControls(viewer.currentPageNumber);
 }
 
-$("ask-page").onclick = async () => {
+async function openReadingPanel(seed) {
   try {
+    if (noteTabId != null) chrome.sidePanel.open({ tabId: noteTabId }).catch(() => {});
     await chrome.sidePanel.open({ tabId: readerTab.id });
     const { windowId } = await chrome.tabs.get(readerTab.id);
     await chrome.storage.session.set({
-      [`reading-seed:${windowId}`]: { url: file.href, page: viewer.currentPageNumber }
+      [`reading-seed:${windowId}`]: { tabId: readerTab.id, url: file.href, ...seed }
     });
+  } catch (error) {
+    showStatus(error.message, true);
+  }
+}
+
+chrome.tabs.onUpdated.addListener((_tabId, change, tab) => {
+  if (!readerTab || tab.windowId !== readerTab.windowId
+      || (change.splitViewId === undefined && !change.url)) return;
+  chrome.tabs.query({ windowId: tab.windowId }).then((tabs) => {
+    const current = tabs.find((item) => item.id === readerTab.id);
+    noteTabId = current?.splitViewId >= 0
+      ? tabs.find((item) => item.splitViewId === current.splitViewId && notionPageId(item.url))?.id
+      : undefined;
+  }).catch(() => {});
+});
+
+$("ask-page").onclick = () => openReadingPanel({ page: viewer.currentPageNumber });
+
+function selectedPassage() {
+  const selection = window.getSelection();
+  if (!ready || !selection?.rangeCount || selection.isCollapsed) return null;
+  const range = selection.getRangeAt(0);
+  const pageOf = (node) => {
+    const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    const page = element?.closest(".textLayer")?.closest(".page");
+    return page && $("viewer").contains(page) ? validPage(page.dataset.pageNumber) : null;
+  };
+  const page = pageOf(range.startContainer);
+  const lastPage = pageOf(range.endContainer);
+  const text = selection.toString().trim();
+  return page && lastPage && text ? { page, lastPage, text } : null;
+}
+
+document.addEventListener("selectionchange", () => {
+  const selection = selectedPassage();
+  $("ask-selection").disabled = $("copy-selection").disabled = !selection;
+});
+for (const id of ["ask-selection", "copy-selection"]) {
+  $(id).addEventListener("mousedown", (event) => event.preventDefault());
+}
+$("ask-selection").onclick = () => {
+  const selection = selectedPassage();
+  if (!selection) return;
+  const { page, lastPage, text } = selection;
+  return openReadingPanel({ page, lastPage, excerpt: text.slice(0, 50_000), truncated: text.length > 50_000 });
+};
+$("copy-selection").onclick = async () => {
+  const selection = selectedPassage();
+  if (!selection) return;
+  const { page, lastPage, text } = selection;
+  const pages = page === lastPage ? page : `${page}–${lastPage}`;
+  try {
+    await navigator.clipboard.writeText(`${text}\n\n来源：${fileTitle(file.href)}，第 ${pages} 页`);
+    showStatus("已复制摘录、书名和页码。");
   } catch (error) {
     showStatus(error.message, true);
   }
@@ -138,6 +194,7 @@ async function start() {
     extensionRequest("reader_state"), native({ action: "pdf_info", url: file.href }), chrome.tabs.getCurrent()
   ]);
   readerTab = tab;
+  noteTabId = state.noteTabId;
   if (state.noteTitle) $("progress").title = `笔记 · ${state.noteTitle}`;
 
   loadingTask = pdfjs.getDocument({

@@ -23,12 +23,55 @@
 
 ## 首次安装
 
-1. 需要 Linux、Python 3、Poppler（`pdfinfo`、`pdftotext`），以及你要用的 CLI。
-2. 从项目目录运行 `python3 install.py`。Google Chrome 用 `--browser chrome`，Edge 用 `--browser edge`。自定义浏览器数据目录用 `--profile-root`。
-3. 到 `chrome://extensions` 开启「开发者模式」，加载已解压的 **extension** 目录。在工具栏点击「阅读搭档」打开侧栏。Chrome／Chromium 155 起可由扩展恢复原生分屏。
-4. 终端入口支持 Konsole、Alacritty、GNOME Terminal 或 xterm。无法打开终端时，扩展会保留可复制的指令。
+### Windows
 
-外部工具生成的 Markdown 存在 `${XDG_STATE_HOME:-$HOME/.local/state}/reading-companion/contexts/`。PDF 检索缓存放在同级的 `pdf-index/` 目录。卸载扩展后可运行 `python3 install.py --uninstall` 移除本地组件注册。
+> 🎯 本节面向会安装 Windows 程序和 Edge 扩展、但不熟悉 Native Messaging 的读者。按顺序安装、验证即可；不需要手动创建注册表项。
+
+| 知识基线 | 状态 | 对本节的影响 |
+|:--|:--|:--|
+| Windows 程序与 Edge 扩展 | 会安装 | 使用熟悉的 PowerShell 和扩展管理页步骤 |
+| Native Messaging | 不熟悉 | 安装脚本自动注册本地启动器，不要求手动配置 |
+| 目标 | 按步骤安装、验证和卸载 | 只介绍完成这些操作所需的命令 |
+
+安装扩展本身无法提供本地 PDF 提取和本机 CLI 调用；这两项需要 Edge 能启动的本地消息主机。本节把该主机注册交给安装脚本处理。
+
+| 已有操作 | 本节中的对应操作 |
+|:--|:--|
+| 安装 Windows 程序 | 确认 Python、Poppler 和所选 CLI 可从终端运行 |
+| 安装 Edge 扩展 | 在 `edge://extensions` 加载解压后的 `extension` 目录 |
+| 运行安装脚本 | 注册启动器，使扩展能连接本地消息主机 |
+
+阅读路线：按「准备依赖 → 注册本地组件 → 加载扩展 → 验证 → 卸载」顺序完成；预计 5–10 分钟，首次安装依赖的时间另计。
+
+> 🎯 **准备依赖**。对你来说，这一步确认已有工具能从 PowerShell 启动；Python 3、Poppler（`pdfinfo.exe`、`pdftotext.exe`）和你要用的 CLI 都需要在 `PATH` 中。
+
+安装 Python 3 和 Poppler，并确保 `python`、`pdfinfo`、`pdftotext` 及所选 CLI 能在 PowerShell 中运行。
+
+> 🎯 **注册本地组件**。这一步自动完成扩展与 Python 主机的连接设置。
+
+从项目目录运行：
+
+```powershell
+python install.py --browser edge
+```
+
+使用 Google Chrome 时将 `edge` 换成 `chrome`。卸载时运行 `python install.py --browser edge --uninstall`；Chrome 同理。
+
+> 🎯 **加载并验证扩展**。你已熟悉安装扩展；这里再确认侧栏可以连接本地组件。
+
+在 `edge://extensions` 开启「开发人员模式」，点击「加载解压缩的扩展」，选择项目里的 **extension** 目录。打开阅读器页面的「阅读搭档」侧栏；若不再显示“未连接阅读搭档本地组件”，连接已建立。Chrome 管理页为 `chrome://extensions`。
+
+Windows 安装脚本会在项目目录的 `.native_messaging` 下生成启动器和主机清单，并写入当前 Windows 用户的浏览器注册表。移动或删除项目目录后，先从原目录运行卸载命令，再在新目录安装。
+
+### Linux
+
+> 🎯 本节供 Linux 用户按已有安装方式部署；如果你在 Windows 上安装，请使用上面的步骤。
+
+需要 Linux、Python 3、Poppler（`pdfinfo`、`pdftotext`），以及你要用的 CLI。从项目目录运行 `python3 install.py`。Google Chrome 用 `--browser chrome`，Edge 用 `--browser edge`。自定义浏览器数据目录用 `--profile-root`。
+
+到 `chrome://extensions` 开启「开发者模式」，加载已解压的 **extension** 目录。在工具栏点击「阅读搭档」打开侧栏。Chrome／Chromium 155 起可由扩展恢复原生分屏。终端入口支持 Konsole、Alacritty、GNOME Terminal 或 xterm。无法打开终端时，扩展会保留可复制的指令。
+
+外部工具生成的 Markdown 存在 `${XDG_STATE_HOME:-$HOME/.local/state}/reading-companion/contexts/`；Windows 存在 `%LOCALAPPDATA%\reading-companion\contexts\`。PDF 检索缓存放在同级的 `pdf-index/` 目录。Linux 卸载扩展后可运行 `python3 install.py --uninstall` 移除本地组件注册；Windows 卸载命令见上文。
 
 PDF 阅读器使用 [Mozilla PDF.js 6.5.438](https://github.com/mozilla/pdf.js/releases/tag/v6.5.438)，许可证与组件一起保存在 `extension/vendor/pdfjs`。
 

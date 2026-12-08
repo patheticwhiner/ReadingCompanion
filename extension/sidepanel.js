@@ -7,8 +7,7 @@ import { renderAnswer } from "./answer.js";
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const standaloneShelf = params.get("shelf") === "1";
-const shelfPanel = params.get("shelf") === "panel";
-const shelfOnly = standaloneShelf || shelfPanel;
+const panelTabId = Number(params.get("tab")) || undefined;
 let tabs = [];
 let pairs = [];
 let captured;
@@ -20,6 +19,7 @@ let manualSource;
 let manualNote;
 let pageEdited = false;
 let chatKey;
+let draftRevision = 0;
 let turns = [];
 let activeRequest;
 let contextEditor;
@@ -42,7 +42,7 @@ function showView(shelf) {
   showContext();
   $("reading").hidden = shelf;
   $("shelf").hidden = !shelf;
-  $("show-reading").hidden = !shelf || shelfPanel;
+  $("show-reading").hidden = !shelf;
   $("show-shelf").hidden = shelf;
   updateHeader();
   if (shelf) $("shelf-search").focus();
@@ -52,13 +52,6 @@ async function leaveShelf() {
   if (standaloneShelf) {
     const tab = await chrome.tabs.getCurrent();
     if (tab) await chrome.tabs.remove(tab.id);
-    return;
-  }
-  if (shelfPanel) {
-    const tabId = Number(params.get("tab"));
-    if (Number.isSafeInteger(tabId) && tabId > 0) {
-      await chrome.sidePanel.close({ tabId }).catch(() => {});
-    }
     return;
   }
   showView(false);
@@ -202,19 +195,20 @@ function refreshExcerpt() {
 async function refreshTabs() {
   const windowTabs = await chrome.tabs.query({ windowId });
   tabs = windowTabs.map((tab) => ({ ...readingTab(tab), readerLocation: tab.url }));
-  const active = tabs.find((tab) => tab.active);
+  const active = tabs.find((tab) => panelTabId ? tab.id === panelTabId : tab.active);
   const split = active?.splitViewId >= 0
     ? tabs.filter((tab) => tab.splitViewId === active.splitViewId)
     : [];
   const sources = tabs.filter((tab) => sourceUrl(tab.url) && !notionPageId(tab.url));
   const notes = tabs.filter((tab) => notionPageId(tab.url));
+  if (!standaloneShelf && active && !sources.includes(active) && !split.some((tab) => sources.includes(tab))) return;
   const read = sources.find((tab) => tab.id === manualSource)
-    ?? sources.find((tab) => split.includes(tab)) ?? sources.find((tab) => tab.active)
+    ?? sources.find((tab) => split.includes(tab)) ?? sources.find((tab) => tab.id === active?.id)
     ?? (captured ? sources.find((tab) => sameSource(tab.url, captured.url)) : undefined)
     ?? (sources.length === 1 ? sources[0] : undefined);
   const savedForSource = pairs.filter((pair) => sameSource(pair.url, read?.url));
   const pairedNote = notes.find((tab) => tab.id === manualNote)
-    ?? notes.find((tab) => split.includes(tab)) ?? notes.find((tab) => tab.active)
+    ?? notes.find((tab) => split.includes(tab)) ?? notes.find((tab) => tab.id === active?.id)
     ?? (savedForSource.length === 1 ? notes.find((tab) =>
       notionPageId(tab.url) === notionPageId(savedForSource[0].noteUrl)) : undefined)
     ?? (notes.length === 1 ? notes[0] : undefined);
@@ -241,19 +235,23 @@ async function start() {
   const [browserWindow, session, preferences] = await Promise.all([
     chrome.windows.getCurrent(),
     chrome.storage.session.get("captured"),
-    chrome.storage.local.get({ pairs: [], engine: "codex", theme: "system" })
+    chrome.storage.local.get({
+      pairs: [], engine: "codex", theme: "system", fontSize: "14", lineHeight: "1.6"
+    })
   ]);
   windowId = browserWindow.id;
   pairs = preferences.pairs;
   $("engine").value = preferences.engine;
   applyTheme(preferences.theme);
+  applyTypography("font-size", preferences.fontSize, "14", "px");
+  applyTypography("line-height", preferences.lineHeight, "1.6");
   captured = session.captured;
   renderPairs();
   await refreshTabs();
   const seedKey = `reading-seed:${windowId}`;
   const seed = (await chrome.storage.session.get(seedKey))[seedKey];
-  if (shelfOnly) {
-    document.body.classList.toggle("standalone", standaloneShelf);
+  if (standaloneShelf) {
+    document.body.classList.add("standalone");
     document.title = "阅读搭档书架";
     showView(true);
   } else if (seed) {
@@ -539,6 +537,20 @@ function renderConversation() {
         actions.append(actionButton(`第 ${page} 页 ↗`, () => openCitation(page, turn.url)));
       }
       article.append(actions);
+    } else if (turn.failed) {
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      actions.append(actionButton("恢复问题", () => {
+        const input = $("question");
+        input.focus();
+        if (input.value.trim()) {
+          status("输入框里已有草稿，请先处理当前草稿。", true);
+          return;
+        }
+        setQuestion(turn.question);
+        refreshComposer();
+      }));
+      article.append(actions);
     }
     if (turn.matches?.length) article.append(matchList(turn));
     if (turn.section?.first) {
@@ -566,17 +578,35 @@ function renderConversation() {
   refreshComposer();
 }
 
+function saveDraft() {
+  ++draftRevision;
+  if (!chatKey) return;
+  const draftKey = chatKey.replace("reading-chat:", "reading-draft:");
+  const value = $("question").value;
+  const change = value ? chrome.storage.local.set({ [draftKey]: value }) : chrome.storage.local.remove(draftKey);
+  change.catch((error) => status(error.message, true));
+}
+
+function setQuestion(value) {
+  $("question").value = value;
+  saveDraft();
+}
+
 function loadConversation() {
   const key = source ? `reading-chat:${sourceKey(source.url)}` : undefined;
   if (key === chatKey && $("conversation").childNodes.length) return;
   if (key === chatKey && key) return;
   chatKey = key;
+  const revision = ++draftRevision;
   turns = [];
   $("question").value = "";
+  closeCommands();
   renderConversation();
   if (!key) return;
-  chrome.storage.local.get({ [key]: [] }).then((saved) => {
+  const draftKey = key.replace("reading-chat:", "reading-draft:");
+  chrome.storage.local.get({ [key]: [], [draftKey]: "" }).then((saved) => {
     if (chatKey !== key) return;
+    if (draftRevision === revision) $("question").value = saved[draftKey];
     turns = saved[key];
     renderConversation();
   }).catch((error) => status(error.message, true));
@@ -626,6 +656,7 @@ async function askReading() {
   }
   const task = { key, turn: { question, url: reading.url, progress: "正在准备正文…" } };
   activeRequest = task;
+  setQuestion("");
   renderConversation();
   $("conversation").lastElementChild?.scrollIntoView({ block: "nearest" });
   status("");
@@ -644,16 +675,14 @@ async function askReading() {
       const latest = await chrome.storage.local.get({ [key]: [] });
       const next = [...latest[key], turn].slice(-20);
       await chrome.storage.local.set({ [key]: next });
-      if (chatKey === key) {
-        turns = next;
-        if ($("question").value.trim() === question) $("question").value = "";
-      }
+      if (chatKey === key) turns = next;
     });
     status(result.notice || "");
     if (notionMarkdown && linkedNote()?.id === target?.id) $("notion-use").checked = false;
   } catch (error) {
-    if (chatKey === key && (task.turn.matches?.length || task.turn.section?.first) && error.message !== "已停止本次问答。") {
-      turns = [...turns, { ...task.turn, progress: "" }];
+    if (chatKey === key) {
+      const progress = error.message === "已停止本次问答。" ? error.message : "未获得回答。";
+      turns = [...turns, { ...task.turn, progress, failed: true }];
     }
     throw error;
   } finally {
@@ -663,6 +692,7 @@ async function askReading() {
 }
 
 async function applySeed(seed) {
+  if (seed.tabId && panelTabId && seed.tabId !== panelTabId) return;
   const reading = tabs.find((tab) => sameSource(tab.url, seed.url));
   if (reading) {
     manualSource = reading.id;
@@ -670,8 +700,21 @@ async function applySeed(seed) {
   }
   if (!sameSource(source?.url, seed.url)) return;
   showView(false);
-  $("pages").value = seed.page;
-  pageEdited = false;
+  if (seed.excerpt) {
+    $("excerpt").value = seed.excerpt;
+    const selectionLabel = seed.lastPage === seed.page
+      ? `PDF 第 ${seed.page} 页的选区` : `PDF 第 ${seed.page}–${seed.lastPage} 页的选区`;
+    $("selection-hint").textContent = selectionLabel + (seed.truncated ? "（已截取前 50,000 字符）" : "");
+    $("pdf-scope").value = "pages";
+    $("pages").value = seed.lastPage > seed.page && seed.lastPage - seed.page < 30
+      ? `${seed.page}–${seed.lastPage}` : seed.page;
+    pageEdited = true;
+    showContext("quote", false);
+  } else {
+    $("pages").value = seed.page;
+    pageEdited = false;
+  }
+  refreshComposer();
   $("question").focus();
   await chrome.storage.session.remove(`reading-seed:${windowId}`);
 }
@@ -692,6 +735,13 @@ function applyTheme(value) {
   const theme = ["light", "dark"].includes(value) ? value : "system";
   $("theme").value = theme;
   document.documentElement.dataset.theme = theme;
+}
+
+function applyTypography(id, value, fallback, unit = "") {
+  const select = $(id);
+  select.value = value;
+  if (!select.value) select.value = fallback;
+  document.documentElement.style.setProperty(`--reading-${id}`, select.value + unit);
 }
 
 function commands() {
@@ -717,7 +767,7 @@ function inputCommand() {
 }
 
 function runCommand(command) {
-  if (inputCommand()) $("question").value = "";
+  if (inputCommand()) setQuestion("");
   closeCommands();
   refreshComposer();
   Promise.resolve().then(command[2]).catch((error) => status(error.message, true));
@@ -808,6 +858,7 @@ $("pages").addEventListener("keydown", (event) => {
 });
 $("excerpt").addEventListener("input", refreshComposer);
 $("question").addEventListener("input", () => {
+  saveDraft();
   const match = inputCommand();
   if (match) showCommands(match[1]);
   else closeCommands();
@@ -831,7 +882,7 @@ document.addEventListener("keydown", (event) => {
     showView(true);
   } else if (event.key === "Escape") {
     if (!$("command-menu").hidden || contextEditor) {
-      if (!$("command-menu").hidden && inputCommand()) $("question").value = "";
+      if (!$("command-menu").hidden && inputCommand()) setQuestion("");
       closeCommands();
       finishContext();
     } else if (!$("shelf").hidden) {
@@ -888,6 +939,17 @@ $("theme").addEventListener("change", () => {
   chrome.storage.local.set({ theme });
   finishContext();
 });
+for (const [id, key, fallback, unit] of [
+  ["font-size", "fontSize", "14", "px"], ["line-height", "lineHeight", "1.6", ""]
+]) {
+  $(id).addEventListener("change", () => {
+    applyTypography(id, $(id).value, fallback, unit);
+    chrome.storage.local.set({ [key]: $(id).value }).catch((error) => status(error.message, true));
+  });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes[key]) applyTypography(id, changes[key].newValue, fallback, unit);
+  });
+}
 onClick("save", savePair);
 onClick("adopt", adoptPdf);
 onClick("handoff", () => handoff());
@@ -918,6 +980,18 @@ chrome.tabs.onUpdated.addListener((_id, change, tab) => {
 });
 chrome.tabs.onRemoved.addListener((_id, event) => observeTabs(event.windowId));
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && chatKey && changes[chatKey]) {
+    turns = changes[chatKey].newValue ?? [];
+    renderConversation();
+  }
+  if (area === "local" && chatKey && !document.hasFocus()) {
+    const draft = changes[chatKey.replace("reading-chat:", "reading-draft:")];
+    if (draft) {
+      ++draftRevision;
+      $("question").value = draft.newValue ?? "";
+      refreshComposer();
+    }
+  }
   if (area === "local" && changes.pairs) {
     pairs = changes.pairs.newValue ?? [];
     renderPairs();
@@ -928,7 +1002,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     refreshComposer();
   }
   if (area === "local" && changes.theme) applyTheme(changes.theme.newValue);
-  if (!shelfOnly && area === "session" && changes[`reading-seed:${windowId}`]?.newValue) {
+  if (!standaloneShelf && area === "session" && changes[`reading-seed:${windowId}`]?.newValue) {
     applySeed(changes[`reading-seed:${windowId}`].newValue);
   }
   if (area === "session" && changes.captured) {
