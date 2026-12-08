@@ -51,6 +51,18 @@ main { min-width: 0; min-height: 0; flex: 1 1 0; }
 .matches li { padding: 4px 0; border-bottom: 1px solid var(--line); }
 .matches button { font-size: inherit; padding: 1px 4px; }
 .matches p { margin-top: 3px; }
+#notion-preview { max-height: 170px; overflow: auto; padding: 6px; }
+#notion-use-label { display: flex; gap: 3px; align-items: center; }
+#draft-dialog {
+  width: calc(100% - 22px); max-width: 540px; max-height: 90dvh; overflow: auto;
+  color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 11px; padding: 12px;
+}
+#draft-dialog::backdrop { background: rgb(0 0 0 / 35%); }
+#draft-heading { margin: 0 0 4px; font-size: 15px; }
+#draft-page, #draft-status { color: var(--muted); overflow-wrap: anywhere; font-size: 12px; }
+#draft-dialog label { display: block; font-size: 12px; margin-top: 7px; }
+#draft-dialog input, #draft-dialog textarea { display: block; width: 100%; }
+#draft-dialog .actions { justify-content: flex-end; margin-top: 8px; }
 .actions { display: flex; flex-wrap: wrap; gap: 4px 6px; }
 .turn .actions { margin-top: 4px; }
 .turn .actions button { border-color: transparent; color: var(--muted); font-size: 11px; padding: 2px 3px; }

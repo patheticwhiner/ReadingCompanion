@@ -24,12 +24,16 @@ let turns = [];
 let activeRequest;
 let contextEditor;
 let commandIndex = 0;
+let notionAttachment;
+let currentNoteId;
+let pendingDraft;
 
 const modes = {
   page: ["pdf-fields", "pdf-scope"],
   model: ["model-editor", "engine"],
   quote: ["extract", "excerpt"],
   theme: ["theme-editor", "theme"],
+  notion: ["notion-editor", "read-notion"],
   tools: ["tools", null]
 };
 
@@ -135,16 +139,40 @@ function noteTarget() {
   return matches.length === 1 ? matches[0].noteUrl : "";
 }
 
+function linkedNote() {
+  if (!source) return null;
+  const matching = pairs.filter((pair) => sameSource(pair.url, source.url) && notionPageId(pair.noteUrl));
+  const selected = matching.find((pair) => notionPageId(pair.noteUrl) === notionPageId(note?.url));
+  if (selected || matching.length === 1) {
+    const pair = selected ?? matching[0];
+    return { id: notionPageId(pair.noteUrl), url: pair.noteUrl, title: pair.noteTitle };
+  }
+  if (notionPageId(note?.url) && source.splitViewId >= 0 && source.splitViewId === note.splitViewId) {
+    return { id: notionPageId(note.url), url: note.url, title: note.title };
+  }
+  return null;
+}
+
 function refreshInputs() {
   const previousSource = source;
   source = selectedTab("source-tab");
   note = selectedTab("notion-tab");
   const associated = localPair(source, note);
+  const target = linkedNote();
+  const targetChanged = currentNoteId !== target?.id;
+  if (targetChanged) {
+    currentNoteId = target?.id;
+    notionAttachment = undefined;
+    $("notion-use").checked = false;
+    $("notion-use-label").hidden = $("notion-preview").hidden = true;
+    if (!target && contextEditor === "notion") showContext();
+  }
   updateHeader();
   $("pin-current").hidden = !source || pairs.some((pair) => sameSource(pair.url, source.url));
   if (contextEditor === "page" && !pdfUrl(source?.url)) showContext();
   $("adopt").hidden = !pdfUrl(source?.url) || source.reader;
   $("notion-command").disabled = !notionPageId(noteTarget());
+  $("read-notion").disabled = busy || !target;
   $("launch").disabled = $("handoff").disabled = busy || !source;
   $("save").disabled = !source || !note;
 
@@ -159,6 +187,7 @@ function refreshInputs() {
       ?? associated?.pdfPage ?? "";
   }
   loadConversation();
+  if (targetChanged) renderConversation();
   refreshComposer();
 }
 
@@ -365,6 +394,104 @@ function actionButton(label, handler) {
   return button;
 }
 
+async function readLinkedNote() {
+  const target = linkedNote();
+  if (!target) throw new Error("请先在书架关联 Notion 笔记。");
+  const result = await native({ action: "notion_read", pageId: target.id });
+  if (linkedNote()?.id !== target.id) return;
+  notionAttachment = { id: target.id, markdown: result.markdown };
+  renderAnswer($("notion-preview"), result.markdown || "这页暂无正文。");
+  $("notion-preview").hidden = false;
+  $("notion-use-label").hidden = !result.markdown.trim();
+  status(result.limited ? "已读取笔记片段。该页面还有未加载的内容。" : "已读取关联笔记。");
+}
+
+function draftFrom(turn) {
+  const matches = [...turn.answer.matchAll(/^\x60{3}(?:markdown|md)[ \t]*\n([\s\S]*?)^\x60{3}[ \t]*$/gim)];
+  const body = (matches.length === 1 ? matches[0][1] : turn.answer).trim();
+  const heading = body.match(/^#{1,6}[ \t]+([^\n]+)\n+/);
+  return heading
+    ? { title: heading[1].slice(0, 150), body: body.slice(heading[0].length).trim() }
+    : { title: "阅读笔记", body };
+}
+
+async function openNotionDraft(turn) {
+  const target = linkedNote();
+  if (!target) throw new Error("请先在书架关联 Notion 笔记。");
+  const draft = draftFrom(turn);
+  const review = { target, payload: null, busy: false };
+  pendingDraft = review;
+  $("draft-page").textContent = target.title || "关联的 Notion 页面";
+  $("draft-page").href = target.url;
+  $("draft-title").value = draft.title;
+  $("draft-body").value = draft.body;
+  $("draft-title").disabled = $("draft-body").disabled = false;
+  $("draft-cancel").disabled = false;
+  $("draft-status").textContent = "正在通过 ntn 确认目标页面…";
+  $("draft-confirm").textContent = "追加到页末";
+  $("draft-confirm").disabled = true;
+  $("draft-dialog").showModal();
+  try {
+    const page = await native({ action: "notion_preview", pageId: target.id });
+    if (pendingDraft !== review) return;
+    $("draft-page").textContent = page.title;
+    if (notionPageId(page.url) === target.id) $("draft-page").href = page.url;
+    $("draft-status").textContent = "确认后会在此页末添加草稿。";
+    $("draft-confirm").disabled = false;
+  } catch (error) {
+    if (pendingDraft === review) $("draft-status").textContent = error.message;
+  }
+}
+
+async function confirmNotionDraft() {
+  const review = pendingDraft;
+  if (!review || review.busy) return;
+  const title = $("draft-title").value.trim().replace(/\s+/g, " ");
+  const draft = $("draft-body").value.trim();
+  if (!title || !draft) {
+    $("draft-status").textContent = "请填写段落标题和草稿。";
+    return;
+  }
+  review.busy = true;
+  $("draft-cancel").disabled = $("draft-confirm").disabled = true;
+  $("draft-title").disabled = $("draft-body").disabled = true;
+  $("draft-status").textContent = review.payload ? "正在核对原页…" : "正在追加并核对原页…";
+  try {
+    const verifyOnly = Boolean(review.payload);
+    if (!review.payload) {
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([review.target.id, title, draft])));
+      const operationId = [...new Uint8Array(digest).slice(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+      review.payload = { action: "notion_append", pageId: review.target.id, operationId, title, draft };
+    }
+    const result = await native({ ...review.payload, verifyOnly });
+    if (result.verified) {
+      const url = new URL($("draft-page").href);
+      url.hash = result.blockId.replaceAll("-", "");
+      $("draft-page").href = url.href;
+      $("draft-status").textContent = "已追加并核对。点击页面名可打开新增段落。";
+      $("draft-confirm").textContent = "已追加";
+      status("Notion 笔记已更新。");
+      return;
+    }
+    if (result.safeToRetry) {
+      review.payload = null;
+      $("draft-title").disabled = $("draft-body").disabled = false;
+      $("draft-confirm").textContent = "追加到页末";
+      $("draft-status").textContent = "上一次尚未提交，可以重新追加。";
+    } else {
+      $("draft-confirm").textContent = "重新核对";
+      $("draft-status").textContent = result.message;
+    }
+  } catch (error) {
+    $("draft-confirm").textContent = review.payload ? "重新核对" : "追加到页末";
+    $("draft-status").textContent = error.message;
+  } finally {
+    review.busy = false;
+    $("draft-cancel").disabled = false;
+    $("draft-confirm").disabled = $("draft-confirm").textContent === "已追加";
+  }
+}
+
 function matchList(turn) {
   const details = document.createElement("details");
   const title = document.createElement("summary");
@@ -406,6 +533,7 @@ function renderConversation() {
         await navigator.clipboard.writeText(`### ${turn.question}\n\n${turn.answer}${attribution}`);
         status("已复制为 Markdown 笔记。");
       }));
+      if (linkedNote()) actions.append(actionButton("追加到 Notion", () => openNotionDraft(turn)));
       const cited = new Set([...turn.answer.matchAll(/\[PDF 第\s*(\d+)\s*页\]/g)].map((item) => Number(item[1])));
       for (const page of (turn.pages ?? []).filter((page) => cited.has(page))) {
         actions.append(actionButton(`第 ${page} 页 ↗`, () => openCitation(page, turn.url)));
@@ -413,6 +541,17 @@ function renderConversation() {
       article.append(actions);
     }
     if (turn.matches?.length) article.append(matchList(turn));
+    if (turn.section?.first) {
+      const range = document.createElement("div");
+      const { first, last, label, status: coverage } = turn.section;
+      const text = first === last ? `第 ${first} 页` : `第 ${first}–${last} 页`;
+      range.className = "actions section-range";
+      range.append(actionButton(
+        `${label}${coverage === "partial" ? "（部分）" : ""} · PDF ${text} ↗`,
+        () => openCitation(first, turn.url)
+      ));
+      article.append(range);
+    }
     items.append(article);
   }
   if (!source) {
@@ -453,8 +592,9 @@ function runReadingRequest(request, task) {
     };
     port.onMessage.addListener((message) => {
       if (message.phase) {
-        task.turn.progress = message.phase === "searching" ? "正在查找全书相关页…" : `正在等待 ${request.engine} 回答…`;
+        task.turn.progress = message.phase === "searching" ? "正在定位章节和相关正文…" : `正在等待 ${request.engine} 回答…`;
         if (message.matches) task.turn.matches = message.matches;
+        if (message.section) task.turn.section = message.section;
         renderConversation();
         return;
       }
@@ -473,11 +613,14 @@ async function askReading() {
   const question = $("question").value.trim();
   if (!reading || !key || !question || activeRequest) return;
   const excerpt = $("excerpt").value.trim();
+  const target = linkedNote();
+  const notionMarkdown = $("notion-use").checked && notionAttachment?.id === target?.id
+    ? notionAttachment?.markdown : undefined;
   const file = pdfUrl(reading.url);
   const current = pageFromUrl(reading.readerLocation || reading.url) ?? localPair(reading, note)?.pdfPage ?? 1;
   const scope = file ? $("pdf-scope").value : "excerpt";
   const pages = scope === "pages" ? parsePages() ?? { first: current, last: current } : null;
-  if (!file && !excerpt) {
+  if (!file && !excerpt && !notionMarkdown) {
     showContext("quote");
     throw new Error("请先附上要读的原文。");
   }
@@ -491,11 +634,11 @@ async function askReading() {
     const result = await runReadingRequest({
       action: "ask_reading", engine: $("engine").value, url: reading.url,
       title: reading.title || reading.url, excerpt, question, scope, pages, anchorPage: file ? current : null,
-      history: saved[key].slice(-4)
+      history: saved[key].slice(-4), linkedNotion: Boolean(target), notionMarkdown
     }, task);
     const turn = {
       question, answer: result.answer, pages: result.pages, url: reading.url,
-      title: reading.title, matches: result.matches
+      title: reading.title, matches: result.matches, section: result.section
     };
     await navigator.locks.request(key, async () => {
       const latest = await chrome.storage.local.get({ [key]: [] });
@@ -507,8 +650,9 @@ async function askReading() {
       }
     });
     status(result.notice || "");
+    if (notionMarkdown && linkedNote()?.id === target?.id) $("notion-use").checked = false;
   } catch (error) {
-    if (chatKey === key && task.turn.matches?.length && error.message !== "已停止本次问答。") {
+    if (chatKey === key && (task.turn.matches?.length || task.turn.section?.first) && error.message !== "已停止本次问答。") {
       turns = [...turns, { ...task.turn, progress: "" }];
     }
     throw error;
@@ -558,6 +702,7 @@ function commands() {
     ["quote", "摘录", () => showContext("quote"), !!source],
     ["pin", "加入书架", pinBook, !!source && !pairs.some((pair) => sameSource(pair.url, source.url))],
     ["theme", "外观", () => showContext("theme")],
+    ["notion", "Notion 笔记", () => showContext("notion"), !!linkedNote()],
     ["tools", "其他工具", () => showContext("tools"), !!source || !!note]
   ].filter((item) => item[3] !== false);
 }
@@ -747,6 +892,13 @@ onClick("save", savePair);
 onClick("adopt", adoptPdf);
 onClick("handoff", () => handoff());
 onClick("launch", () => handoff($("engine").value));
+onClick("read-notion", readLinkedNote);
+$("draft-confirm").onclick = confirmNotionDraft;
+$("draft-cancel").onclick = () => $("draft-dialog").close();
+$("draft-dialog").addEventListener("cancel", (event) => {
+  if (pendingDraft?.busy) event.preventDefault();
+});
+$("draft-dialog").addEventListener("close", () => { pendingDraft = undefined; });
 onClick("notion-command", async () => {
   await navigator.clipboard.writeText(`ntn pages get ${notionPageId(noteTarget())}`);
   status("已复制 ntn 命令。");

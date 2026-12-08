@@ -75,6 +75,13 @@
               <textarea id="prompt" rows="3" readonly></textarea>
             </div>
           </div>
+          <div id="notion-editor" hidden>
+            <div class="editor-line">
+              <button id="read-notion" type="button">读取关联笔记</button>
+              <label id="notion-use-label" hidden><input id="notion-use" type="checkbox">随下次提问发送给 AI</label>
+            </div>
+            <div id="notion-preview" class="answer" hidden></div>
+          </div>
         </div>
         <div class="composer-box">
           <label class="sr-only" for="question">阅读问题</label>
@@ -107,6 +114,19 @@
       </details>
     </section>
   </main>
+  <dialog id="draft-dialog" aria-labelledby="draft-heading">
+    <h2 id="draft-heading">追加到 Notion</h2>
+    <p><a id="draft-page" target="_blank" rel="noopener noreferrer"></a></p>
+    <label for="draft-title">段落标题</label>
+    <input id="draft-title" maxlength="150">
+    <label for="draft-body">Markdown 草稿</label>
+    <textarea id="draft-body" rows="10" maxlength="20000"></textarea>
+    <p id="draft-status" role="status" aria-live="polite"></p>
+    <div class="actions">
+      <button id="draft-cancel" type="button">关闭</button>
+      <button id="draft-confirm" class="send" type="button" disabled>追加到页末</button>
+    </div>
+  </dialog>
   <footer id="status" role="status" aria-live="polite"></footer>
 </body>
 </html>
